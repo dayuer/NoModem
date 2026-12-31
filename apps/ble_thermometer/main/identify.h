@@ -11,6 +11,8 @@ typedef struct {
 	uint8_t vendor_rank, kind_rank;		/* a better source replaces a worse one */
 	bool xiaomi;				/* Xiaomi or one of its partner brands */
 	bool encrypted;				/* its Xiaomi data needs a key */
+	const char *mesh;			/* Bluetooth Mesh: its state or part, NULL: none seen */
+	uint8_t mesh_rank;
 	uint16_t product;			/* Xiaomi's product number, 0: none seen */
 	char name[28];
 	char data[64];				/* readings it broadcasts in the open */
@@ -44,6 +46,12 @@ static inline void id_kind(ident_t *d, int rank, const char *s)
 	if (s && rank > d->kind_rank) { d->kind = s; d->kind_rank = rank; }
 }
 
+/* Mesh packets are encrypted and name no maker: that comes from Xiaomi's data or the address, if at all. */
+static inline void id_mesh(ident_t *d, int rank, const char *s)
+{
+	if (rank > d->mesh_rank) { d->mesh = s; d->mesh_rank = rank; }
+}
+
 /* Only for public addresses: the others are random numbers. a: most significant byte first. */
 static inline void identify_address(ident_t *d, const uint8_t a[3])
 {
@@ -61,6 +69,7 @@ static inline void id_xiaomi_data(ident_t *d, const uint8_t *s, size_t n)
 	int control = le16(s);
 	size_t i = 5;
 	d->product = le16(s + 2);
+	if (control & 0x80) id_mesh(d, 1, "mesh device");
 	const id_product_t *p = ID_FIND(id_products, d->product);
 	if (p) { id_kind(d, BY_PRODUCT, p->name); d->model = p->model; }
 	if (control & 0x10) i += 6;					/* its address */
@@ -94,6 +103,8 @@ static inline void id_service(ident_t *d, int uuid)
 	};
 	const id_name_t *k = ID_FIND(kinds, uuid);
 	if (k) id_kind(d, BY_SERVICE, k->name);
+	if (uuid == 0x1827) id_mesh(d, 4, "mesh, not set up yet");
+	if (uuid == 0x1828) id_mesh(d, 3, "mesh, set up, takes phone connections");
 	if (uuid == 0xFE95 || uuid == 0xFDAB || uuid == 0xFEE0) d->xiaomi = true;
 	/* services other makers' devices use as well: they do not tell the maker */
 	if (uuid == 0xFCD2 || uuid == 0xFE2C || uuid == 0xFEAA || uuid == 0xFD6F || uuid == 0xFE59) return;
@@ -174,6 +185,13 @@ static inline void identify(ident_t *d, const uint8_t *p, size_t len)
 			break;
 		case 0x19:
 			if (n == 2) id_appearance(d, le16(v));
+			break;
+		case 0x29:			/* a mesh being set up */
+		case 0x2A:			/* a mesh message, possibly passed on for another device */
+			id_mesh(d, 2, "mesh, set up or being set up");
+			break;
+		case 0x2B:			/* a mesh beacon: 0 not set up, 1 and 2 set up */
+			if (n >= 1) id_mesh(d, v[0] == 0 ? 4 : 2, v[0] == 0 ? "mesh, not set up yet" : "mesh, set up or being set up");
 			break;
 		case 0xFF:
 			if (n >= 2) id_company(d, v, n);

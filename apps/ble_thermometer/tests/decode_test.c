@@ -60,5 +60,19 @@ int main(void)
 	d = (ident_t){0};
 	AD(&d, 3, 0x03, 0x12, 0x18, 9, 0x09, 'M', 'I', 'B', 'F', 'S', 'x', 'y', 'z');
 	assert(d.xiaomi && !strcmp(d.kind, "body composition scale") && !strcmp(d.name, "MIBFSxyz"));
+	/* mesh: a message, a beacon of a new device, the two services, and Xiaomi's own flag */
+	d = (ident_t){0};
+	AD(&d, 4, 0x2A, 1, 2, 3);
+	assert(strstr(d.mesh, "set up or") && !d.xiaomi && !d.vendor);
+	AD(&d, 3, 0x03, 0x28, 0x18, 4, 0x16, 0x28, 0x18, 0);
+	assert(strstr(d.mesh, "phone connections"));
+	d = (ident_t){0};
+	AD(&d, 20, 0x2B, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 0, 0);
+	assert(strstr(d.mesh, "not set up yet"));
+	d = (ident_t){0};
+	AD(&d, 1, 0x2B);
+	assert(!d.mesh);
+	AD(&d, 8, 0x16, 0x95, 0xFE, 0x80, 0x50, 0x34, 0x12, 1);
+	assert(d.xiaomi && d.product == 0x1234 && !strcmp(d.mesh, "mesh device"));
 	puts("decode: ok");
 }

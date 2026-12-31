@@ -17,7 +17,7 @@
 #include "decode.h"
 #include "identify.h"
 
-enum { SCAN_MS = 20000, CONNECT_MS = 10000, READ_MS = 30000, PAUSE_MS = 10000, MAX_SEEN = 128,
+enum { SCAN_MS = 20000, CONNECT_MS = 10000, READ_MS = 30000, READ_EVERY_S = 180, MAX_SEEN = 128,
 	MIN_DBM = -88 /* weaker thermometers are not connected to: at -95 dBm no reading came through */ };
 
 typedef struct {
@@ -25,7 +25,8 @@ typedef struct {
 	ident_t id;
 	int8_t rssi;
 	bool thermometer;	/* original firmware: connect to read it */
-	uint8_t shown;		/* what the list said about it, see known() */
+	uint16_t shown;		/* what the list said about it, see known() */
+	uint8_t raw[31], raw_len;	/* its longest advertisement: listed when a Xiaomi device does not say what it is */
 	bool read;		/* already read from this scan's advertisements */
 	bool here;		/* heard in this scan */
 } device_t;
@@ -86,6 +87,10 @@ static void on_advertisement(const struct ble_gap_disc_desc *a)
 	d->here = true;
 	d->rssi = a->rssi;
 	identify(&d->id, a->data, a->length_data);
+	if (a->length_data > d->raw_len && a->length_data <= sizeof(d->raw)) {
+		memcpy(d->raw, a->data, a->length_data);
+		d->raw_len = a->length_data;
+	}
 	if (d->id.product == 0x055B || strcmp(d->id.name, "LYWSD03MMC") == 0) d->thermometer = true;
 	if (ble_hs_adv_parse_fields(&f, a->data, a->length_data) != 0) return;
 	if (f.svc_data_uuid16_len >= 2) {
@@ -228,9 +233,10 @@ static void read_thermometer(device_t *d)
 /* ---- the list ---- */
 
 /* What is known about a device; when it grows, the device is listed again. */
-static uint8_t known(const device_t *d)
+static uint16_t known(const device_t *d)
 {
-	return 1 | d->id.vendor_rank << 1 | d->id.kind_rank << 4 | (d->id.name[0] ? 0x80 : 0);
+	return 1 | d->id.vendor_rank << 1 | d->id.kind_rank << 4 | (d->id.name[0] ? 0x80 : 0) | d->id.mesh_rank << 8 | (d->id.product ? 0x800 : 0) |
+		(d->id.data[0] ? 0x1000 : 0);
 }
 
 static const char *addr_kind(const ble_addr_t *a)
@@ -248,14 +254,21 @@ static void print_device(const device_t *d)
 	if (d->id.product) printf(" | product 0x%04X", d->id.product);
 	if (d->id.data[0]) printf(" | %s", d->id.data);
 	if (d->id.encrypted) printf(" | data encrypted");
+	if (d->id.mesh) printf(" | %s", d->id.mesh);
 	printf(" | address %s\n", addr_kind(&d->addr));
+	if (d->id.xiaomi && !d->id.kind) {
+		printf("      raw");
+		for (int i = 0; i < d->raw_len; i++) printf(" %02X", d->raw[i]);
+		printf("\n");
+	}
 }
 
 static void print_list(void)
 {
-	int xiaomi = 0, others = 0;
+	int xiaomi = 0, others = 0, mesh = 0;
 	bool news = false;
 	for (int i = 0; i < n_seen; i++) {
+		if (seen[i].here && seen[i].id.mesh) mesh++;
 		if (seen[i].id.xiaomi) {
 			xiaomi++;
 			if (seen[i].shown != known(&seen[i])) news = true;
@@ -273,7 +286,7 @@ static void print_list(void)
 			seen[i].shown = known(&seen[i]);
 			print_device(&seen[i]);
 		}
-	printf("\n");
+	printf("[%6lld s] listening. Xiaomi and partner brands so far: %d, mesh senders this round: %d\n", esp_timer_get_time() / 1000000, xiaomi, mesh);
 }
 
 /* ---- */
@@ -308,9 +321,13 @@ void app_main(void)
 	xSemaphoreTake(ready, portMAX_DELAY);
 
 	printf("\nble_thermometer: listening for 20 seconds\n");
+	int64_t next_read = 0;
 	for (;;) {
 		if (scan()) {
 			print_list();
+			/* rarely: while it reads, a door sensor that sends for a few seconds goes unheard */
+			if (esp_timer_get_time() < next_read) continue;
+			next_read = esp_timer_get_time() + READ_EVERY_S * 1000000LL;
 			for (int i = 0; i < n_seen; i++) {
 				device_t *d = &seen[i];
 				if (!d->here || !d->thermometer || d->read) continue;
@@ -318,6 +335,6 @@ void app_main(void)
 				else printf("%s: thermometer too far away to read (%d dBm)\n", addr_str(&d->addr), d->rssi);
 			}
 		}
-		vTaskDelay(pdMS_TO_TICKS(PAUSE_MS));
+		else vTaskDelay(pdMS_TO_TICKS(1000));
 	}
 }

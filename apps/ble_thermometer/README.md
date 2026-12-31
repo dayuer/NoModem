@@ -5,6 +5,9 @@ apart, and reads Xiaomi LYWSD03MMC thermometers (the small square one): temperat
 
 - **The list** comes from advertisements alone; the board connects to LYWSD03MMC thermometers only. Phones change their
   address every few minutes and then count as new. Apple's device kinds are known from research, not from Apple.
+- **Bluetooth Mesh** devices are marked. Their packets are encrypted and name no maker, so a mesh lamp counts as Xiaomi only
+  if it also sends Xiaomi's own data or has an address of theirs. A mesh message may have been passed on by another device.
+- It listens nearly all the time and reads the thermometers every three minutes.
 - **Original firmware:** the board connects for a moment and takes one reading. No key, no pairing.
 - **Community firmware** (pvvx, atc1441 formats): read from the advertisement, without connecting.
 
