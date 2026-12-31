@@ -19,6 +19,7 @@
 #include "candidates.h"
 #include "lte20.h"
 #include "sdr_os.h"
+#include "xtal_clock.h"
 
 #define P sdr_console_printf
 
@@ -49,6 +50,7 @@ int scan_init(float *mem)
 }
 
 int scan_diag;
+bool scan_clock;
 
 int scan_tune(int32_t khz)
 {
@@ -424,6 +426,33 @@ out:
 	(void)esp_sdr_set_freq_corr_ppb(ppb_was);
 }
 
+/* The clock's error by a cell found at the tuned point before (its PSS then: t_pss), heard again a second later or more; INT32_MAX: not heard. */
+static int32_t clock_of(const struct cell *c, int shifts)
+{
+	enum { rounds = 12 };	/* a weak cell is heard in one round of four */
+	const int64_t left = (int64_t)(c->t_pss + 1000ULL * cyc_ms - sdr_cycles64()) / 240;
+	if (left > 0) sdr_sleep_us((uint32_t)left);
+	for (int k = 0; k < rounds; k++) {
+		struct cell f[6];
+		const int n = pss_round(shifts, f, 6);
+		for (int i = 0; i < n; i++)	/* a PSS every 5 ms, whichever half of the frame */
+			if (f[i].pci == c->pci && f[i].layout == c->layout) return xtal_clock(c->t_pss, f[i].t_pss, 5U * cyc_ms);
+	}
+	return INT32_MAX;
+}
+
+/* A cell of the tuned point by its clock: its raster point, offset and crystal value put right. */
+static bool by_clock(struct cell *c, int shifts)
+{
+	const int32_t was = c->khz, clock = clock_of(c, shifts);
+	if (scan_diag) P("diag   PCI %d: clock %ld ppb, frequency %+.0f Hz\n", c->pci, (long)clock, c->cfo_hz);
+	if (clock == INT32_MAX || !xtal_clock_raster(esp_sdr_get_freq_corr_ppb(), clock, &c->khz, &c->cfo_hz, &c->ppb)) return false;
+	c->band = scan_band(c->khz);
+	if (c->khz != was) P("scan: PCI %d belongs to %ld.%ld MHz by its clock (%ld ppb)\n", c->pci, (long)(c->khz / 1000),
+			     (long)(c->khz % 1000 / 100), (long)clock);
+	return true;
+}
+
 static int by_khz(const void *a, const void *b)
 {
 	const struct cell *x = a, *y = b;
@@ -476,9 +505,27 @@ int scan_run(const int32_t (*ranges)[2], int nranges, int step, int shifts, stru
 				if (found[i].weak && !found[i].nprb) continue; /* not confirmed by a MIB */
 				const bool again = j < n;
 				out[j] = found[i];
+				if (scan_clock && shifts > 3 && found[i].nprb && by_clock(&out[j], shifts)) {
+					const int32_t was = esp_sdr_get_freq_corr_ppb(), ppb = out[j].ppb;
+					n += !again;
+					(void)esp_sdr_set_freq_corr_ppb(ppb);
+					for (int m = 0; m < n; m++) {	/* as if all were found with it */
+						struct cell *o = &out[m];
+						o->cfo_hz += (float)(ppb - was) * (float)o->khz * 1e-6f;
+						if (m == j || fabsf(o->cfo_hz) <= raster_half_hz) continue;
+						const int32_t by = o->cfo_hz > 0 ? 100 : -100;
+						o->khz += by, o->cfo_hz -= (float)by * 1000.0f, o->band = scan_band(o->khz);
+						o->ppb = ppb_for(ppb, o->cfo_hz, o->khz);
+					}
+					shifts = 3;
+					P("scan: cell at %ld.%ld MHz PCI %d\nscan: crystal %ld ppb from this cell; offset search now +-15 kHz\n",
+					  (long)(out[j].khz / 1000), (long)(out[j].khz % 1000 / 100), out[j].pci, (long)ppb);
+					khz = out[j].khz - step;	/* its point again: others there were off by as much */
+					break;
+				}
 				P("scan: cell at %ld.%ld MHz PCI %d%s\n", (long)(khz / 1000), (long)(khz % 1000 / 100),
 				  found[i].pci, found[i].nprb ? "" : " (no MIB)");
-				if (found[i].xtal_ok && labs(found[i].ppb) <= SCAN_XTAL_MAX_PPB && shifts > 3) { /* the crystal is known now: a narrower search */
+				if (!scan_clock && found[i].xtal_ok && labs(found[i].ppb) <= SCAN_XTAL_MAX_PPB && shifts > 3) { /* the crystal is known now: a narrower search */
 					(void)esp_sdr_set_freq_corr_ppb(found[i].ppb);
 					shifts = 3;
 					P("scan: crystal %ld ppb from this cell; offset search now +-15 kHz\n", (long)found[i].ppb);
@@ -500,18 +547,27 @@ int scan_xtal_measure(const struct cell *cells, int n, int32_t *ppb, int *which)
 	int best = -1;
 	for (int i = 0; i < n; i++)
 		if (cells[i].xtal_ok && (best < 0 || cells[i].signal_db > cells[best].signal_db)) best = i;
+	const bool fine = best >= 0;
+	for (int i = 0; i < n && scan_clock && !fine; i++)
+		if (cells[i].nprb && (best < 0 || cells[i].signal_db > cells[best].signal_db)) best = i;
 	if (best < 0) return -1;
 	*which = best;
 	struct cell c = cells[best];
 	if (scan_tune(c.khz) != 0) return -1;
 	int32_t v[4];
 	int got = 0;
-	for (int k = 0; k < 6 && got < 4; k++) {
+	bool heard = false;
+	for (int k = 0; k < (fine ? 6 : 12) && got < 4; k++) {
 		struct cell f[6];
 		const int m = pss_round(3, f, 6);
-		for (int i = 0; i < m; i++) {
+		for (int i = 0; i < m && got < 4; i++) {
 			if (f[i].pci != c.pci) continue;
 			f[i].khz = c.khz;
+			if (!heard) c.t_pss = f[i].t_pss, c.layout = f[i].layout, heard = true;
+			if (!fine) {
+				v[got++] = ppb_for(esp_sdr_get_freq_corr_ppb(), f[i].cfo_hz, c.khz);
+				continue;
+			}
 			details(&f[i]);
 			if (f[i].xtal_ok) v[got++] = f[i].ppb;
 		}
@@ -524,7 +580,12 @@ int scan_xtal_measure(const struct cell *cells, int n, int32_t *ppb, int *which)
 			v[j - 1] = s;
 		}
 	*ppb = v[got / 2];
-	return 0;
+	if (scan_clock) {
+		c.cfo_hz = (float)(esp_sdr_get_freq_corr_ppb() - *ppb) * (float)c.khz * 1e-6f;
+		if (!by_clock(&c, 3)) return -1;
+		*ppb = c.ppb;
+	}
+	return fine;
 }
 
 void scan_lock(int32_t khz, int pci, int shifts)

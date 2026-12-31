@@ -65,6 +65,8 @@ jobs:
         run: sh apps/cell_scan/tests/sync_test.sh
       - name: "cell_scan: the crystal from a 5G cell"
         run: sh apps/cell_scan/tests/nr_xtal_test.sh
+      - name: "cell_scan: a 4G cell's raster point by its clock"
+        run: sh apps/cell_scan/tests/scan_clock_test.sh
       - name: "lte_phy: any-cell PDCCH REG tables vs srsRAN (cell_regs)"
         run: |
           mkdir -p "$RUNNER_TEMP/sdk" && : > "$RUNNER_TEMP/sdk/sdkconfig.h"

@@ -47,6 +47,9 @@ void scan_lock(int32_t khz, int pci, int shifts);
 void scan_selftest(void);
 /* Non-zero: the scan prints each burst (power, PSS per root), each SSS verdict and each MIB try (`diag`). */
 extern int scan_diag;
+/* The scanner's: a cell's clock tells its raster point and the crystal, however far off that is. false (the phone): by frequency alone, up to
+ * SCAN_XTAL_MAX_PPB. */
+extern bool scan_clock;
 /* Memory and the PHY worker. mem: SCAN_FLOATS of the caller's, aligned to 8 bytes, or NULL (the heap). 0 or -errno. */
 #define SCAN_FLOATS (CS_PSS_FLOATS + 4 * 1024 + CS_PSS_REFS)
 int scan_init(float *mem);
@@ -73,7 +76,8 @@ struct nr_found {
 };
 const struct nr_found *nr_scan_found(int *n);
 
-/* The crystal: the strongest cell's offset measured again (4 subframes); 0 and *ppb, or -1 (no cell with a MIB). */
+/* The crystal: the strongest cell's offset measured again (4 subframes), and with scan_clock its clock; 1 and *ppb; 0: the same by the PSS
+ * alone (some 0.5 ppm; with scan_clock only); or -1 (no cell with a MIB, or its clock says otherwise). */
 int scan_xtal_measure(const struct cell *cells, int n, int32_t *ppb, int *which);
 void scan_print(const struct cell *c, int n);
 #endif

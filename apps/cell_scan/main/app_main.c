@@ -41,12 +41,11 @@ static void calibrate(void)
 {
 	int32_t ppb;
 	int which;
-	if (scan_xtal_measure(g_cells, g_n, &ppb, &which) != 0) return;
-	if (labs(ppb) > SCAN_XTAL_MAX_PPB) {
-		P("crystal: %ld ppb is beyond +-%d ppm: not used (check the board, or scan with `ppb` set near it)\n",
-		  (long)ppb, SCAN_XTAL_MAX_PPB / 1000);
-		return;
-	}
+	const int rc = scan_xtal_measure(g_cells, g_n, &ppb, &which);
+	if (rc < 0) return;
+	const int32_t by = (int32_t)labs(ppb - esp_sdr_get_freq_corr_ppb());
+	if (rc == 0 && g_stored && by < 5000) return;	/* the PSS alone is no better than what is stored, unless that is wrong */
+	if (g_stored && by > 20000) P("crystal: the stored value was wrong, scan again: the cells above may be 100 kHz off\n");
 	g_stored = board_xtal_store(ppb) == 0;	/* a point of its curve over the temperature */
 	P("crystal: %ld ppb (cell at %ld.%ld MHz, PCI %d)%s\n", (long)ppb, (long)(g_cells[which].khz / 1000),
 	  (long)(g_cells[which].khz % 1000 / 100), g_cells[which].pci, g_stored ? ", stored" : ", NOT stored (NVS error)");
@@ -173,6 +172,7 @@ static void scan_task(void *arg)
 	 * esp_sdr_init() and the arena's lazy init (first MIB decode) would then fail to find a contiguous block. */
 	if (pusch_arena_init() != 0) P("cell_scan: MIB arena reserve failed\n");
 	int32_t ppb = 0;
+	scan_clock = true;
 	g_stored = board_xtal_load(&ppb) == 0;
 	/* The decoders' 27 KB work arena first, while the internal heap is still in one piece. */
 	int rc = pusch_arena_init();

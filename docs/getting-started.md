@@ -58,7 +58,7 @@ frequency, because the 16 MS/s capture folds them onto each other. The scanner r
 > **Privacy:** a scan tells where you are. The cell identity, TAC and operator together point to the towers near
 > you. Hide them before you post a scan (the issue template reminds you).
 
-**Crystal:** each scan, 4G or 5G, measures the board's crystal on a strong cell it decoded (5G: its frame clock over two seconds, then its frequency), and stores the value in the
+**Crystal:** each scan, 4G or 5G, measures the board's crystal on a strong cell it decoded, by the cell's clock and then its frequency (so that a board 25 ppm off does not take a cell for one 100 kHz beside it), and stores the value in the
 board's flash (NVS) with the chip's temperature, one value per 8 °C. The connecting firmwares use it automatically
 (below, "Crystal correction"). Flashing another firmware keeps it; erasing the whole flash removes it. A scan
 starts with a ±50 kHz search (any board), then narrows to ±15 kHz once the crystal is known.

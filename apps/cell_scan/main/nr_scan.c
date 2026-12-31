@@ -10,8 +10,8 @@
 #include <esp_sdr/esp_sdr.h>
 #include <esp_sdr/esp_sdr_rx.h>
 
-#include "nr_xtal.h"
 #include "scan.h"
+#include "xtal_clock.h"
 #include "sdr_os.h"
 
 #define P sdr_console_printf
@@ -152,7 +152,7 @@ static int measure(const struct nr_found *f, int32_t corr, int32_t *ppb)
 			first = t, next = t + 200U * cyc_ms;
 			continue;
 		}
-		clock = nr_xtal_clock(first, t, 20U * cyc_ms);
+		clock = xtal_clock(first, t, 20U * cyc_ms);
 		if (labs(clock) > ESP_SDR_FREQ_CORR_MAX_PPB) return -1;
 		if (t - first < 1900U * cyc_ms) {	/* then 2 s on: a microsecond is 0.5 ppm */
 			next = first + (uint64_t)((int64_t)(2000U * cyc_ms) * (1000000000 + clock) / 1000000000);
@@ -172,7 +172,7 @@ static int measure(const struct nr_found *f, int32_t corr, int32_t *ppb)
 	*ppb = v[got / 2];
 	P("nr: crystal %ld ppb by PCI %d at %ld.%02ld MHz (its clock alone: %ld)\n", (long)*ppb, f->c.pci, (long)(f->khz / 1000),
 	  (long)(f->khz % 1000 / 10), (long)clock);
-	return labs(*ppb) <= NR_XTAL_MAX_PPB ? 0 : -1;
+	return labs(*ppb) <= XTAL_CLOCK_MAX_PPB ? 0 : -1;
 }
 
 /* What was found with the correction corr, as if with ppb: offsets, and the raster point that is now the nearest one. */
