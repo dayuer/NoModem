@@ -63,6 +63,8 @@ jobs:
           "$RUNNER_TEMP/candidates"
       - name: "cell_scan: FDD and TDD sync layouts"
         run: sh apps/cell_scan/tests/sync_test.sh
+      - name: "cell_scan: the crystal from a 5G cell"
+        run: sh apps/cell_scan/tests/nr_xtal_test.sh
       - name: "lte_phy: any-cell PDCCH REG tables vs srsRAN (cell_regs)"
         run: |
           mkdir -p "$RUNNER_TEMP/sdk" && : > "$RUNNER_TEMP/sdk/sdkconfig.h"

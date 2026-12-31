@@ -10,6 +10,7 @@
 #include <esp_sdr/esp_sdr.h>
 #include <esp_sdr/esp_sdr_rx.h>
 
+#include "nr_xtal.h"
 #include "scan.h"
 #include "sdr_os.h"
 
@@ -18,6 +19,8 @@
 enum { bursts = 22, groups = 8, hits_max = 16, block_n = 1024, cyc_per_raw = 15 };
 static const uint64_t cyc_ms = 240000U;
 static const float pss_min = 0.1f;	/* noise: 0.7 % of the searches over it, none over 0.12 */
+/* The search's reach: +-51, +-11.7 (two boards that warm up drift 10 apart) or, with 0, +-3.9 kHz; 30 kHz subcarriers: x 2. */
+enum { shifts_wide = 6, shifts_near = 1 };
 static const float sss_only = 0.25f;	/* a cell without MIB; false ones <= 0.1 on the PC */
 
 /* Bands (partly) in reach: SSB subcarriers / 15 kHz, first and last GSCN, step. n1, n65 and n2 lie in n66 and n25. */
@@ -87,6 +90,14 @@ static int search(const struct esp_sdr_rx_burst *b, uint64_t t0, int32_t lo, con
 	return nhits;
 }
 
+/* The offset of a block nr_ssb found hz off the LO, which is at khz. The PSS alone is some 100 Hz off. The SSS follows it by two symbols; each
+ * starts with phase 0 at the RF (38.211 5.4), so that their turn tells the frequency itself, modulo 7 (14) kHz. */
+static float fine_hz(const struct nr_cell *c, int32_t khz, int u, float hz)
+{
+	const float x = c->turn + (float)((int64_t)khz * 2192 % (15360 * u)) / (float)(15360 * u);
+	return c->cfo_hz + hz + (x - roundf(x)) / nr_xtal_apart(u);
+}
+
 /* The whole block of a hit, up to 4 periods: into g_found unless known. */
 static void decode(const struct hit *h, int band, int u)
 {
@@ -104,11 +115,8 @@ static void decode(const struct hit *h, int band, int u)
 		if (c.mib || c.sss > f.c.sss) f.c = c, f.t_pss = t0 + (uint64_t)c.at * cyc_per_raw, f.ppb = ppb;
 	}
 	if (!f.c.mib && f.c.sss < sss_only) return;
-	/* The PSS alone is some 100 Hz off. The SSS follows it by two symbols; each starts with phase 0 at the RF (38.211 5.4), so that
-	 * their turn tells the frequency itself, modulo 7 (14) kHz. */
-	const float apart = 2192.0f / (15.36e6f * (float)u);
-	const float x = f.c.turn + (float)((int64_t)f.khz * 2192 % (15360 * u)) / (float)(15360 * u);
-	f.c.cfo_hz += h->hz + (x - roundf(x)) / apart;
+	f.pss_hz = f.c.cfo_hz + h->hz;
+	f.c.cfo_hz = fine_hz(&f.c, f.khz, u, h->hz);
 	f.hz = f.c.cfo_hz + (float)esp_sdr_get_lo_residual_hz();
 	for (int i = 0; i < g_n; i++) {	/* again, or another beam: the strongest stays */
 		if (g_found[i].c.pci != f.c.pci || g_found[i].u != u || labs(g_found[i].khz - f.khz) > 300) continue;
@@ -119,6 +127,96 @@ static void decode(const struct hit *h, int band, int u)
 	g_found[g_n++] = f;
 	P("nr: cell at %ld.%02ld MHz PCI %d%s\n", (long)(f.khz / 1000), (long)(f.khz % 1000 / 10), f.c.pci,
 	  f.c.mib ? "" : " (no MIB)");
+}
+
+/* The crystal from a cell found with the correction corr: its block again and again for two seconds. 0 and *ppb, or -1. */
+static int measure(const struct nr_found *f, int32_t corr, int32_t *ppb)
+{
+	enum { lead = 5600, looks = 5, tries = 15 };
+	static const int8_t beside[3] = {0, 1, -1};	/* the raster point may be the next one: then its guess at the clock is some 40 ppm off */
+	int32_t clock = f->ppb, v[looks];
+	uint64_t first = 0, next = f->t_pss;
+	int got = 0;
+	if (scan_tune(f->khz) != 0) return -1;
+	for (int k = 0; k < tries && got < looks; k++) {
+		struct esp_sdr_rx_burst b;
+		struct nr_cell c;
+		uint64_t t0;
+		if (!first) clock = f->ppb + beside[k % 3] * (int32_t)(100000000000LL / f->khz);
+		if (labs(clock) > 2 * SCAN_XTAL_MAX_PPB) continue;
+		if (scan_capture(ESP_SDR_RATE_16MSPS, next - lead * cyc_per_raw, 20, clock, &b, &t0) != 0) continue;
+		if (!nr_ssb(b.words, (int)b.count, lead - NR_DEC / f->u, f->c.pci % 3, f->pss_hz, f->u, scan_work, &c)) continue;
+		if (c.pci != f->c.pci || (c.mib && f->c.mib && c.ssb != f->c.ssb)) continue;
+		const uint64_t t = t0 + (uint64_t)c.at * cyc_per_raw;
+		if (!first) {	/* the next look 0.2 s on: the guess at the clock is a rough one */
+			first = t, next = t + 200U * cyc_ms;
+			continue;
+		}
+		clock = nr_xtal_clock(first, t, 20U * cyc_ms);
+		if (labs(clock) > 2 * SCAN_XTAL_MAX_PPB) return -1;
+		if (t - first < 1900U * cyc_ms) {	/* then 2 s on: a microsecond is 0.5 ppm */
+			next = first + (uint64_t)((int64_t)(2000U * cyc_ms) * (1000000000 + clock) / 1000000000);
+			continue;
+		}
+		float hz = fine_hz(&c, f->khz, f->u, f->pss_hz) + (float)esp_sdr_get_lo_residual_hz();
+		if (!nr_xtal_resolve(f->khz, f->u, corr, clock, &hz, &v[got])) continue;
+		got++;
+	}
+	if (got < 3) return -1;
+	for (int i = 1; i < got; i++)	/* the median */
+		for (int j = i; j > 0 && v[j] < v[j - 1]; j--) {
+			const int32_t s = v[j];
+			v[j] = v[j - 1];
+			v[j - 1] = s;
+		}
+	*ppb = v[got / 2];
+	P("nr: crystal %ld ppb by PCI %d at %ld.%02ld MHz (its clock alone: %ld)\n", (long)*ppb, f->c.pci, (long)(f->khz / 1000),
+	  (long)(f->khz % 1000 / 10), (long)clock);
+	return labs(*ppb) <= SCAN_XTAL_MAX_PPB ? 0 : -1;
+}
+
+/* What was found with the correction corr, as if with ppb: offsets, and the raster point that is now the nearest one. */
+static void rebase(int32_t corr, int32_t ppb)
+{
+	for (int i = 0; i < g_n; i++) {
+		struct nr_found *f = &g_found[i];
+		const float by = (float)(ppb - corr) * (float)f->khz * 1e-6f;
+		f->pss_hz += by, f->c.cfo_hz += by, f->hz += by;
+		if (fabsf(f->pss_hz) <= 50000.0f) continue;
+		const int32_t to = f->khz + (f->pss_hz > 0 ? 100 : -100);
+		for (size_t b = 0; b < sizeof(bands) / sizeof(bands[0]); b++) {
+			if (bands[b].band != f->band || bands[b].u != f->u) continue;
+			int g = bands[b].first;
+			while (g <= bands[b].last && gscn_khz(g) != to) g += bands[b].step;
+			if (g > bands[b].last) continue;
+			const float d = (float)(to - f->khz) * 1000.0f;
+			f->khz = to, f->pss_hz -= d, f->c.cfo_hz -= d, f->hz -= d;
+			break;
+		}
+	}
+}
+
+/* The strongest cell from g_found[from] on that gives the crystal: then it is in force. */
+static bool calibrate(int from, int32_t *ppb)
+{
+	enum { cells = 3 };
+	const int32_t corr = esp_sdr_get_freq_corr_ppb();
+	uint32_t tried = 0;
+	for (int k = 0; k < cells; k++) {
+		int best = -1;
+		for (int i = from; i < g_n; i++)
+			if (!(tried >> i & 1) && (best < 0 || g_found[i].c.snr_db > g_found[best].c.snr_db)) best = i;
+		if (best < 0) return false;
+		tried |= 1U << best;
+		if (measure(&g_found[best], corr, ppb) != 0) continue;
+		if (esp_sdr_set_freq_corr_ppb(*ppb) != 0) {
+			(void)esp_sdr_set_freq_corr_ppb(corr);
+			return false;
+		}
+		rebase(corr, *ppb);
+		return true;
+	}
+	return false;
 }
 
 static void print(void)
@@ -145,13 +243,13 @@ const struct nr_found *nr_scan_found(int *n)
 	return g_found;
 }
 
-void nr_scan(int band, int32_t khz, bool xtal_known)
+static int run(int band, int32_t khz, int shifts, int32_t *ppb)
 {
 	const int64_t start = esp_timer_get_time();
-	const int shifts = !xtal_known ? 6 : khz ? 1 : 0;	/* +-51, +-11.7 (two boards that warm up drift 10 apart) or +-3.9 kHz; 30 kHz subcarriers: x 2 */
+	bool measured = false;
 	int points = 0, done = 0;
 	g_n = 0;
-	if (!xtal_known) P("nr: the crystal is not measured yet: 10 x slower than after a `scan` that finds an LTE cell\n");
+	if (shifts == shifts_wide) P("nr: the crystal is not measured yet: slower%s\n", ppb ? " until a cell gives it" : "");
 	pss_refs(true);
 	for (size_t i = 0; i < sizeof(bands) / sizeof(bands[0]); i++) {
 		const int u = bands[i].u;
@@ -182,10 +280,23 @@ void nr_scan(int band, int32_t khz, bool xtal_known)
 					continue;
 				nhits = search(&b, t0, lo, p, n, u, shifts, hits, nhits);
 			}
+			const int before = g_n;
 			for (int k = 0; k < nhits; k++) decode(&hits[k], bands[i].band, u);
+			if (ppb && !measured && g_n > before && calibrate(before, ppb)) measured = true, shifts = shifts_near;	/* at once: later its block is lost */
 		}
 	}
 	print();
 	P("nr: %d points, %d cells, %.0f s\n", points, g_n, (double)(esp_timer_get_time() - start) / 1e6);
 	pss_refs(false);
+	return measured ? 0 : -1;
+}
+
+void nr_scan(int band, int32_t khz, bool xtal_known)
+{
+	(void)run(band, khz, !xtal_known ? shifts_wide : khz ? shifts_near : 0, NULL);
+}
+
+int nr_scan_xtal(int band, int32_t khz, bool xtal_known, int32_t *ppb)
+{
+	return run(band, khz, xtal_known ? shifts_near : shifts_wide, ppb);
 }

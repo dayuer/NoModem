@@ -34,7 +34,7 @@ gives you.
 | `scan` | Every 100 kHz of the FDD downlink bands the radio reaches (1840-1880, 1930-2020, 2110-2200, 2350-2360, 2620-2690 MHz); any key stops it (every `scan` form), the table then shows what it found so far |
 | `scan <band>` | The full reachable range of one band, e.g. `scan 4` (2110–2155 MHz) or `scan 41` (TDD, 2496–2690 MHz). On shared frequencies a cell may be labelled with another band until SIB1 identifies it. |
 | `scan <from> <to>` | A range in MHz, e.g. `scan 2110 2170` |
-| `nr` / `nr <band>` / `nr <MHz>` | 5G NR cells (n1, n3 above 1840 MHz, n7, n25, n30, n34, n38-n41, n66, n70): SSB frequency, PCI, signal and the MIB. Faster after an LTE `scan` has stored the crystal. No SIB1, so no operator name |
+| `nr` / `nr <band>` / `nr <MHz>` | 5G NR cells (n1, n3 above 1840 MHz, n7, n25, n30, n34, n38-n41, n66, n70): SSB frequency, PCI, signal and the MIB. Measures the crystal too, and is faster once it is known. No SIB1, so no operator name |
 | `lock <MHz> [PCI]` | Signal meter for the strongest cell there (or that PCI), a line about every second; any key stops |
 | `xtal` / `xtal set <ppb>` / `xtal clear` | Show / store by hand (a value you measured, e.g. with `ppb` below and `lock`) / forget the crystal correction |
 | `selftest` | Made-up cells through the detector: should end with `0 wrong` and `0 phantoms` |
@@ -58,7 +58,7 @@ frequency, because the 16 MS/s capture folds them onto each other. The scanner r
 > **Privacy:** a scan tells where you are. The cell identity, TAC and operator together point to the towers near
 > you. Hide them before you post a scan (the issue template reminds you).
 
-**Crystal:** each scan measures the board's crystal on the strongest cell it decoded, and stores the value in the
+**Crystal:** each scan, 4G or 5G, measures the board's crystal on a strong cell it decoded (5G: its frame clock over two seconds, then its frequency), and stores the value in the
 board's flash (NVS) with the chip's temperature, one value per 8 °C. The connecting firmwares use it automatically
 (below, "Crystal correction"). Flashing another firmware keeps it; erasing the whole flash removes it. A scan
 starts with a ±50 kHz search (any board), then narrows to ±15 kHz once the crystal is known.

@@ -116,7 +116,10 @@ static void cmd_xtal(char **w, int n)
 static void cmd_nr(char **w, int n)
 {
 	const float v = n == 2 ? strtof(w[1], NULL) : 0.0f;
-	nr_scan(v < 1000.0f ? (int)v : 0, v < 1000.0f ? 0 : (int32_t)lroundf(v * 1000.0f), g_stored);
+	int32_t ppb;
+	if (nr_scan_xtal(v < 1000.0f ? (int)v : 0, v < 1000.0f ? 0 : (int32_t)lroundf(v * 1000.0f), g_stored, &ppb) != 0) return;
+	g_stored = board_xtal_store(ppb) == 0;	/* the radio is idle: flash may be written */
+	P("crystal: %ld ppb%s\n", (long)ppb, g_stored ? ", stored" : ", NOT stored (NVS error)");
 }
 
 /* The commands that need the radio or the scan buffers (scan_init). */

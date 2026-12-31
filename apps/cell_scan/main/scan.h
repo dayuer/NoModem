@@ -58,6 +58,9 @@ int scan_tune(int32_t khz);
 int scan_capture(enum esp_sdr_rate rate, uint64_t at, uint32_t period_ms, int32_t ppb, struct esp_sdr_rx_burst *b, uint64_t *t0);
 /* The 5G NR cells of a band (0: every band in reach) or at khz (0: the band): SSB, PCI, MIB; printed. */
 void nr_scan(int band, int32_t khz, bool xtal_known);
+/* The same, and the crystal by the strongest cell: 0, and *ppb, which is in force then; or -1. It looks further off the raster than
+ * nr_scan with a known crystal: a cell that phones reach through 4G only may have its SSB beside it. */
+int nr_scan_xtal(int band, int32_t khz, bool xtal_known, int32_t *ppb);
 /* What the last one found. */
 struct nr_found {
 	int32_t khz;		/* the SSB's centre */
@@ -66,6 +69,7 @@ struct nr_found {
 	uint64_t t_pss;		/* cycle count at c.at */
 	int32_t ppb;		/* the cell's milliseconds are this much longer than the board's */
 	float hz;		/* the cell's frequency less what the radio was asked for */
+	float pss_hz;		/* the block's offset from khz by its PSS alone: coarse, but no step of 7 or 14 kHz off */
 };
 const struct nr_found *nr_scan_found(int *n);
 
