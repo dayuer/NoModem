@@ -143,7 +143,7 @@ static int measure(const struct nr_found *f, int32_t corr, int32_t *ppb)
 		struct nr_cell c;
 		uint64_t t0;
 		if (!first) clock = f->ppb + beside[k % 3] * (int32_t)(100000000000LL / f->khz);
-		if (labs(clock) > 2 * SCAN_XTAL_MAX_PPB) continue;
+		if (labs(clock) > ESP_SDR_FREQ_CORR_MAX_PPB) continue;
 		if (scan_capture(ESP_SDR_RATE_16MSPS, next - lead * cyc_per_raw, 20, clock, &b, &t0) != 0) continue;
 		if (!nr_ssb(b.words, (int)b.count, lead - NR_DEC / f->u, f->c.pci % 3, f->pss_hz, f->u, scan_work, &c)) continue;
 		if (c.pci != f->c.pci || (c.mib && f->c.mib && c.ssb != f->c.ssb)) continue;
@@ -153,7 +153,7 @@ static int measure(const struct nr_found *f, int32_t corr, int32_t *ppb)
 			continue;
 		}
 		clock = nr_xtal_clock(first, t, 20U * cyc_ms);
-		if (labs(clock) > 2 * SCAN_XTAL_MAX_PPB) return -1;
+		if (labs(clock) > ESP_SDR_FREQ_CORR_MAX_PPB) return -1;
 		if (t - first < 1900U * cyc_ms) {	/* then 2 s on: a microsecond is 0.5 ppm */
 			next = first + (uint64_t)((int64_t)(2000U * cyc_ms) * (1000000000 + clock) / 1000000000);
 			continue;
@@ -172,7 +172,7 @@ static int measure(const struct nr_found *f, int32_t corr, int32_t *ppb)
 	*ppb = v[got / 2];
 	P("nr: crystal %ld ppb by PCI %d at %ld.%02ld MHz (its clock alone: %ld)\n", (long)*ppb, f->c.pci, (long)(f->khz / 1000),
 	  (long)(f->khz % 1000 / 10), (long)clock);
-	return labs(*ppb) <= SCAN_XTAL_MAX_PPB ? 0 : -1;
+	return labs(*ppb) <= NR_XTAL_MAX_PPB ? 0 : -1;
 }
 
 /* What was found with the correction corr, as if with ppb: offsets, and the raster point that is now the nearest one. */

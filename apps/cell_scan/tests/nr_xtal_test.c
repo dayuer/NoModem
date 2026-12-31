@@ -68,21 +68,22 @@ int main(void)
 	static float mem[CS_PSS_FLOATS + 4096] __attribute__((aligned(16))), p[CS_PSS_REFS] __attribute__((aligned(16)));
 	scan_work[0] = mem, scan_work[1] = mem + CS_PSS_FLOATS;
 	pss_init((int16_t *)p, mem);
-	/* A board's two readings of one cell, 100 kHz apart: the same crystal, 16.8 ppm, or a step of 6 ppm from it, by the clock. */
+	/* A board's readings, some at the raster point 100 kHz beside the cell's: its clock said 25.1 ppm, and all of them fit that. */
 	const struct { int32_t khz, corr; float hz; } seen[] = {{2360550, 0, -58515}, {2360450, -17000, -1104}, {2334150, 0, 40139}, {2334150, -20000, -7633}};
-	for (int c = 0; c < 2; c++)
-		for (int i = 0; i < 4; i++) {
-			float hz = seen[i].hz;
-			int32_t ppb = 0;
-			const int32_t clock = c ? -22800 : -16800;
-			const bool good = nr_xtal_resolve(seen[i].khz, 2, seen[i].corr, clock, &hz, &ppb) && labs(ppb - clock) < 700;
-			if (!good) bad++, printf("BAD reading %d: %d\n", i, (int)ppb);
-		}
+	for (int i = 0; i < 4; i++) {
+		float hz = seen[i].hz;
+		int32_t ppb = 0;
+		const bool good = nr_xtal_resolve(seen[i].khz, 2, seen[i].corr, 25100, &hz, &ppb) && labs(ppb - 25100) < 700;
+		bad += !good;
+		printf("%s reading %d: %d\n", good ? "ok " : "BAD", i, (int)ppb);
+	}
 	for (int i = 0; i < 6; i++) {	/* one raster point, any crystal */
 		static const int ppbs[6] = {-24000, -17000, -9000, 0, 12000, 23000};
 		one(2360450, 0, 2, 1, ppbs[i], 0, false, 0, 4);
 		one(2139850, 0, 1, 500 + i, ppbs[i], 0, false, 0, 4);
 	}
+	one(2360550, 0, 2, 1, 25200, 0, false, 40, 4);	/* the board above */
+	one(2360550, 0, 2, 1, 31000, 0, false, 0, 4);
 	one(2360450, 10000, 2, 1, -22500, 0, false, 0, 4);	/* beside the raster */
 	one(2360450, -15000, 2, 1, -22500, -17000, true, 0, 4);
 	one(2360450, 0, 2, 542, -20000, -17000, true, 0, 20);	/* weak */

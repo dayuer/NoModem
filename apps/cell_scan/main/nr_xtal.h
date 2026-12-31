@@ -8,6 +8,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#define NR_XTAL_MAX_PPB 40000	/* a board with 25 ppm was seen; the clock tells the raster point, so 4G's limit is not needed */
+
 /* From the PSS to the SSS, seconds; an offset by their phases repeats every 1 / this. u: subcarriers / 15 kHz. */
 static inline float nr_xtal_apart(int u) { return 2192.0f / (15.36e6f * (float)u); }
 
