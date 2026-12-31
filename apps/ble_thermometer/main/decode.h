@@ -40,6 +40,3 @@ static inline bool decode_custom(const uint8_t *d, size_t n, reading_t *r)
 	}
 	return false;
 }
-
-/* Xiaomi's own service data (0xFE95), after the UUID: frame control, then the product number. */
-static inline bool is_lywsd03mmc(const uint8_t *d, size_t n) { return n >= 4 && le16(d + 2) == 0x055B; }

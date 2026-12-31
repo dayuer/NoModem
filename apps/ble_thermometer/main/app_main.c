@@ -1,4 +1,5 @@
-/* ble_thermometer: finds Xiaomi LYWSD03MMC thermometers and prints temperature, humidity and battery.
+/* ble_thermometer: lists the Bluetooth devices around with their maker and kind (identify.h), Xiaomi's apart, and reads
+ * Xiaomi LYWSD03MMC thermometers: temperature, humidity and battery. It connects to those thermometers only.
  * Original firmware: its advertisements are encrypted, so the board connects and waits for one notification (no key, no
  * pairing). Community firmware (pvvx, atc1441): read straight from the advertisement. */
 #include <stdio.h>
@@ -14,15 +15,17 @@
 #include "nimble/nimble_port_freertos.h"
 #include "nvs_flash.h"
 #include "decode.h"
+#include "identify.h"
 
-enum { SCAN_MS = 10000, CONNECT_MS = 10000, READ_MS = 30000, PAUSE_MS = 30000, MAX_SEEN = 64 };
+enum { SCAN_MS = 20000, CONNECT_MS = 10000, READ_MS = 30000, PAUSE_MS = 10000, MAX_SEEN = 128,
+	MIN_DBM = -88 /* weaker thermometers are not connected to: at -95 dBm no reading came through */ };
 
 typedef struct {
 	ble_addr_t addr;
-	char name[24];
+	ident_t id;
 	int8_t rssi;
 	bool thermometer;	/* original firmware: connect to read it */
-	bool shown;		/* already in the list of devices */
+	uint8_t shown;		/* what the list said about it, see known() */
 	bool read;		/* already read from this scan's advertisements */
 	bool here;		/* heard in this scan */
 } device_t;
@@ -66,10 +69,11 @@ static device_t *device(const ble_addr_t *a)
 	if (n_seen < MAX_SEEN) d = &seen[n_seen++];
 	else	/* full: phones change their address all the time, so reuse one that is gone */
 		for (int i = 0; i < MAX_SEEN && !d; i++)
-			if (!seen[i].here && !seen[i].thermometer) d = &seen[i];
+			if (!seen[i].here && !seen[i].id.xiaomi) d = &seen[i];
 	if (d) {
 		memset(d, 0, sizeof(*d));
 		d->addr = *a;
+		if (a->type == BLE_ADDR_PUBLIC) identify_address(&d->id, (const uint8_t[]){a->val[5], a->val[4], a->val[3]});
 	}
 	return d;
 }
@@ -81,19 +85,14 @@ static void on_advertisement(const struct ble_gap_disc_desc *a)
 	if (!d) return;
 	d->here = true;
 	d->rssi = a->rssi;
+	identify(&d->id, a->data, a->length_data);
+	if (d->id.product == 0x055B || strcmp(d->id.name, "LYWSD03MMC") == 0) d->thermometer = true;
 	if (ble_hs_adv_parse_fields(&f, a->data, a->length_data) != 0) return;
-	if (f.name_len) {
-		size_t n = f.name_len < sizeof(d->name) ? f.name_len : sizeof(d->name) - 1;
-		for (size_t i = 0; i < n; i++) d->name[i] = f.name[i] < 0x20 || f.name[i] == 0x7f ? '?' : f.name[i];
-		d->name[n] = 0;
-		if (strcmp(d->name, "LYWSD03MMC") == 0) d->thermometer = true;
-	}
 	if (f.svc_data_uuid16_len >= 2) {
 		const uint8_t *s = f.svc_data_uuid16 + 2;
 		size_t n = f.svc_data_uuid16_len - 2;
 		int uuid = le16(f.svc_data_uuid16);
 		reading_t r;
-		if (uuid == 0xFE95 && is_lywsd03mmc(s, n)) d->thermometer = true;
 		if (uuid == 0x181A && !d->read && decode_custom(s, n, &r)) {
 			d->read = true;
 			print_reading(d, &r);
@@ -112,7 +111,7 @@ static int on_scan(struct ble_gap_event *e, void *arg)
 static bool scan(void)
 {
 	/* active: some devices give their name only when asked */
-	const struct ble_gap_disc_params p = {.passive = 0, .filter_duplicates = 0};
+	const struct ble_gap_disc_params p = {.itvl = 160, .window = 160 /* 100 ms of 100 ms: listen all the time */, .passive = 0, .filter_duplicates = 0};
 	for (int i = 0; i < n_seen; i++) seen[i].here = seen[i].read = false;
 	xSemaphoreTake(done, 0);
 	int rc = ble_gap_disc(own_addr_type, SCAN_MS, &p, on_scan, NULL);
@@ -128,6 +127,7 @@ static bool scan(void)
 
 static void give_up(const char *what, int status)
 {
+	if (status == BLE_HS_ENOTCONN) return;	/* the link ended meanwhile: said elsewhere */
 	printf("%s: %s (error %d)\n", addr_str(&target->addr), what, status);
 	ble_gap_terminate(conn, BLE_ERR_REM_USER_CONN_TERM);
 }
@@ -199,6 +199,7 @@ static int on_connection(struct ble_gap_event *e, void *arg)
 		break;
 	}
 	case BLE_GAP_EVENT_DISCONNECT:
+		if (!got) printf("%s: the connection ended without a reading (reason %d)\n", addr_str(&target->addr), e->disconnect.reason);
 		conn = BLE_HS_CONN_HANDLE_NONE;
 		xSemaphoreGive(done);
 		break;
@@ -220,9 +221,59 @@ static void read_thermometer(device_t *d)
 		return;
 	}
 	if (xSemaphoreTake(done, pdMS_TO_TICKS(READ_MS)) == pdTRUE) return;
-	printf("%s: connected, but no reading came\n", addr_str(&d->addr));
 	ble_gap_terminate(conn, BLE_ERR_REM_USER_CONN_TERM);
 	xSemaphoreTake(done, portMAX_DELAY);	/* a dead link ends by its supervision timeout at the latest */
+}
+
+/* ---- the list ---- */
+
+/* What is known about a device; when it grows, the device is listed again. */
+static uint8_t known(const device_t *d)
+{
+	return 1 | d->id.vendor_rank << 1 | d->id.kind_rank << 4 | (d->id.name[0] ? 0x80 : 0);
+}
+
+static const char *addr_kind(const ble_addr_t *a)
+{
+	if (a->type == BLE_ADDR_PUBLIC) return "fixed";
+	return a->val[5] >> 6 == 3 ? "random, stays" : "random, changes";
+}
+
+static void print_device(const device_t *d)
+{
+	printf("  %s %4d dBm  %s | %s", addr_str(&d->addr), d->rssi, d->id.vendor ? d->id.vendor : "maker unknown",
+		d->id.kind ? d->id.kind : "kind unknown");
+	if (d->id.model) printf(" %s", d->id.model);
+	if (d->id.name[0]) printf(" | \"%s\"", d->id.name);
+	if (d->id.product) printf(" | product 0x%04X", d->id.product);
+	if (d->id.data[0]) printf(" | %s", d->id.data);
+	if (d->id.encrypted) printf(" | data encrypted");
+	printf(" | address %s\n", addr_kind(&d->addr));
+}
+
+static void print_list(void)
+{
+	int xiaomi = 0, others = 0;
+	bool news = false;
+	for (int i = 0; i < n_seen; i++) {
+		if (seen[i].id.xiaomi) {
+			xiaomi++;
+			if (seen[i].shown != known(&seen[i])) news = true;
+		} else if (seen[i].here && seen[i].shown != known(&seen[i])) others++;
+	}
+	if (others) printf("\n--- other devices, new or better known: %d ---\n", others);
+	for (int i = 0; i < n_seen; i++)
+		if (!seen[i].id.xiaomi && seen[i].here && seen[i].shown != known(&seen[i])) {
+			seen[i].shown = known(&seen[i]);
+			print_device(&seen[i]);
+		}
+	if (news) printf("\n=== Xiaomi and partner brands, all so far: %d ===\n", xiaomi);
+	for (int i = 0; news && i < n_seen; i++)
+		if (seen[i].id.xiaomi) {
+			seen[i].shown = known(&seen[i]);
+			print_device(&seen[i]);
+		}
+	printf("\n");
 }
 
 /* ---- */
@@ -256,23 +307,16 @@ void app_main(void)
 	nimble_port_freertos_init(host_task);
 	xSemaphoreTake(ready, portMAX_DELAY);
 
-	printf("\nble_thermometer: looking for Xiaomi LYWSD03MMC thermometers\n");
+	printf("\nble_thermometer: listening for 20 seconds\n");
 	for (;;) {
 		if (scan()) {
-			int found = 0;
+			print_list();
 			for (int i = 0; i < n_seen; i++) {
 				device_t *d = &seen[i];
-				if (!d->here) continue;
-				if (!d->shown) {
-					d->shown = true;
-					printf("  device %s  %4d dBm  %s%s\n", addr_str(&d->addr), d->rssi, d->name[0] ? d->name : "(no name)",
-						d->thermometer ? "  <- thermometer" : "");
-				}
-				if (d->thermometer || d->read) found++;
+				if (!d->here || !d->thermometer || d->read) continue;
+				if (d->rssi >= MIN_DBM) read_thermometer(d);
+				else printf("%s: thermometer too far away to read (%d dBm)\n", addr_str(&d->addr), d->rssi);
 			}
-			for (int i = 0; i < n_seen; i++)
-				if (seen[i].here && seen[i].thermometer && !seen[i].read) read_thermometer(&seen[i]);
-			if (!found) printf("no thermometer heard: bring it within a metre or two\n");
 		}
 		vTaskDelay(pdMS_TO_TICKS(PAUSE_MS));
 	}
